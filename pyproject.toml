@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vulnscanner-plugins"
+version = "0.3.3"
+description = "Reference scanner plugins for vulnscanner: lockfiles, Dockerfiles, Helm charts and image contents."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = ["vulnscanner>=0.3,<0.4", "PyYAML>=6.0"]
+
+[project.entry-points."vulnscanner.plugins"]
+nuget = "vulnscanner_plugins.nuget:plugin"
+npm = "vulnscanner_plugins.npm:plugin"
+pypi = "vulnscanner_plugins.pypi:plugin"
+dockerfile = "vulnscanner_plugins.dockerfile:plugin"
+helm-images = "vulnscanner_plugins.helm_images:plugin"
+apk = "vulnscanner_plugins.apk:plugin"
+dpkg = "vulnscanner_plugins.dpkg:plugin"
+rpm = "vulnscanner_plugins.rpm:plugin"
+dotnet = "vulnscanner_plugins.dotnet:plugin"
+node = "vulnscanner_plugins.node:plugin"
+python = "vulnscanner_plugins.python:plugin"
+java = "vulnscanner_plugins.java:plugin"
+go = "vulnscanner_plugins.go:plugin"
+binfp = "vulnscanner_plugins.binfp:plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vulnscanner_plugins = ["py.typed"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PL", "N"]
+ignore = ["N818", "PLR0917", "PLR2004", "PLR0911", "PLR0912", "PLR0913", "S101", "S603", "S310"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR", "N"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vulnscanner_plugins"]
+known-third-party = ["vulnscanner"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src"
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
