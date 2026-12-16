@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vulnscanner-plugins"
-version = "0.3.3"
+version = "0.3.4"
 description = "Reference scanner plugins for vulnscanner: lockfiles, Dockerfiles, Helm charts and image contents."
 readme = "README.md"
 requires-python = ">=3.12"

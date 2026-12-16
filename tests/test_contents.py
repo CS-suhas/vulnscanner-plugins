@@ -3,6 +3,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
 from vulnscanner.image import contents, layers
 from vulnscanner.model import Component
 
@@ -149,6 +150,41 @@ def test_java_archives() -> None:
         ("com.oracle.database.nls:orai18n", "23.3.0"),
     }
     assert "1 Java archive(s)" in notes[0] and "/lib/mystery.jar" in notes[0]
+
+
+SESSIONLOCK = {
+    "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\nLiquibase-Package: com.github.blagerweij.sessionlock\n",
+    "com/github/blagerweij/sessionlock/SessionLockService.class": b"",
+}
+
+
+def test_java_known_jar_confirmed_by_its_package() -> None:
+    comps, notes = java.parse({"liquibase/lib/liquibase-sessionlock-1.6.9.jar": ik.jar(SESSIONLOCK)})
+    assert [(c.name, c.version, c.ecosystem, c.purl) for c in comps] == [
+        (
+            "com.github.blagerweij:liquibase-sessionlock",
+            "1.6.9",
+            "Maven",
+            "pkg:maven/com.github.blagerweij/liquibase-sessionlock@1.6.9",
+        )
+    ]
+    assert notes == []
+
+
+@pytest.mark.parametrize(
+    ("path", "entries"),
+    [
+        ("lib/liquibase-sessionlock-1.6.9.jar", {"org/other/SessionLockService.class": b""}),
+        ("lib/liquibase-sessionlock-1.6.9.jar", {"com/github/blagerweij/sessionlock/SessionLockService.java": b""}),
+        ("lib/liquibase-sessionlock.jar", SESSIONLOCK),
+        ("lib/my-locks-1.6.9.jar", SESSIONLOCK),
+    ],
+    ids=["other package", "sources only", "no version", "other name"],
+)
+def test_java_unconfirmed_jar_stays_unidentified(path: str, entries: dict[str, bytes]) -> None:
+    comps, notes = java.parse({path: ik.jar(entries)})
+    assert comps == []
+    assert "1 Java archive(s)" in notes[0] and f"/{path}" in notes[0]
 
 
 def test_go_old_format_is_a_note() -> None:

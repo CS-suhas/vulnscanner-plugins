@@ -37,7 +37,11 @@ KNOWN = {
     "liquibase-core": "org.liquibase:liquibase-core",
     "picocli": "info.picocli:picocli",
     "h2": "com.h2database:h2",
+    "liquibase-sessionlock": "com.github.blagerweij:liquibase-sessionlock",
 }
+# Known JARs that must also contain classes of this package: the file name alone doesn't identify them. A package
+# never yields coordinates by itself, because groupIds often differ from it (org.wiremock ships com.github.tomakehurst).
+PACKAGES = {"liquibase-sessionlock": "com/github/blagerweij/sessionlock/"}
 
 
 def wanted(path: str) -> bool:
@@ -66,6 +70,10 @@ def manifest_version(z: zipfile.ZipFile) -> str:
     return next((head[k] for k in ("Implementation-Version", "Bundle-Version") if VERSION.match(head.get(k, ""))), "")
 
 
+def has_classes(z: zipfile.ZipFile, package: str) -> bool:
+    return any(n.startswith(package) and n.endswith(".class") for n in z.namelist())
+
+
 def archive(path: str, z: zipfile.ZipFile, depth: int, out: list[Component], unknown: list[str]) -> None:
     found = False
     for name in z.namelist():
@@ -89,7 +97,8 @@ def archive(path: str, z: zipfile.ZipFile, depth: int, out: list[Component], unk
     if base in JDK_INTERNAL or path.lower().endswith((".war", ".ear")):
         return
     version = file_version if VERSION.match(file_version) else manifest_version(z)
-    if base in KNOWN and (version or KNOWN[base].startswith(ORACLE)):
+    known = base in KNOWN and (base not in PACKAGES or has_classes(z, PACKAGES[base]))
+    if known and (version or KNOWN[base].startswith(ORACLE)):
         out.append(component(KNOWN[base], version, "Maven", path))
     else:
         unknown.append(path)
