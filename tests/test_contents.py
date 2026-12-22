@@ -190,3 +190,27 @@ def test_java_unconfirmed_jar_stays_unidentified(path: str, entries: dict[str, b
 def test_go_old_format_is_a_note() -> None:
     _, notes = go.parse({"bin/x": b"\xff Go buildinf:" + bytes([8, 0]) + b"\0" * 40})
     assert "before Go 1.18" in notes[0]
+
+
+def test_java_entry_count_budget_stops_expansion() -> None:
+    pom = b"groupId=org.example\nartifactId=late\nversion=1.0.0\n"
+    nested = ik.jar({"META-INF/maven/org.example/late/pom.properties": pom})
+    entries: dict[str, bytes] = {f"classes/C{i}.class": b"" for i in range(6)}
+    entries["WEB-INF/lib/late-1.0.0.jar"] = nested
+    comps, notes = java.parse({"app/bomb.war": ik.jar(entries)}, max_total_entries=4)
+    assert comps == []
+    assert any("bomb.war" in n and "entry limit (4)" in n for n in notes)
+
+
+def test_java_nested_bytes_budget_stops_expansion() -> None:
+    jar_a = ik.jar(
+        {"META-INF/maven/org.example/first/pom.properties": b"groupId=org.example\nartifactId=first\nversion=1.0.0\n"}
+    )
+    jar_b = ik.jar(
+        {"META-INF/maven/org.example/second/pom.properties": b"groupId=org.example\nartifactId=second\nversion=2.0.0\n"}
+    )
+    war = ik.jar({"WEB-INF/lib/first-1.0.0.jar": jar_a, "WEB-INF/lib/second-2.0.0.jar": jar_b})
+    budget = len(jar_a) + len(jar_b) - 1
+    comps, notes = java.parse({"app/app.war": war}, max_total_nested_bytes=budget)
+    assert [(c.name, c.version) for c in comps] == [("org.example:first", "1.0.0")]
+    assert any("app.war" in n and f"nested archive byte limit ({budget} bytes)" in n for n in notes)

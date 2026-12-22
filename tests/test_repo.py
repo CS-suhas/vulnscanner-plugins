@@ -272,3 +272,26 @@ def test_nuget_restore_in_a_scratch_copy(tmp_path: Path) -> None:
     assert "dotnet not found" in missing.warnings[-1] and missing.components[0].resolved is False
     offline = nuget.scan(RepoContext(tmp_path, Options(restore=True, offline=True), runner=runner), ["src/A/A.csproj"])
     assert len(runner.calls) == 1 and "dotnet restore" in offline.warnings[0]
+
+
+def test_nuget_restore_failure_sanitizes_diagnostics(tmp_path: Path) -> None:
+    def failing_dotnet(argv: list[str], _: bytes | None) -> Completed:
+        project = Path(argv[2])
+        msg = (
+            f"\x1b[31merror NU1301\x1b[0m: Failed restoring {project} from "
+            "https://alice:s3cr3t@pkgs.example.com/v3/index.json using /tmp/NuGetScratch/cache\t\x07"
+        )
+        return Completed(1, b"", msg)
+
+    write(tmp_path, {"src/A/A.csproj": CSPROJ})
+    runner = FakeRunner({"dotnet": failing_dotnet})
+    ctx = RepoContext(tmp_path, Options(restore=True), runner=runner)
+    found = nuget.scan(ctx, ["src/A/A.csproj"])
+    restore_warnings = [w for w in found.warnings if w.startswith("--restore:")]
+    assert len(restore_warnings) == 1
+    warning = restore_warnings[0]
+    assert "alice" not in warning and "s3cr3t" not in warning
+    assert "https://***@pkgs.example.com/v3/index.json" in warning
+    assert "<scratch>" in warning
+    assert "/tmp/NuGetScratch" not in warning and "<temp>" in warning
+    assert "\x1b" not in warning and "\x07" not in warning and "\t" not in warning

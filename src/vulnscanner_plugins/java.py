@@ -9,6 +9,7 @@ import posixpath
 import re
 import zipfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from vulnscanner.plugin import Component, Found, Plugin, component, make_purl
 
@@ -17,6 +18,8 @@ from ._kit import Reader
 
 EXTS = (".jar", ".war", ".ear")
 MAX_NESTED = 128 << 20
+MAX_TOTAL_NESTED_BYTES = 256 << 20
+MAX_TOTAL_ENTRIES = 10_000
 VERSION = re.compile(r"^\d+(\.\d+)*([.\-+_][\w.\-+]*)?$")
 SUFFIX = re.compile(r"-(\d[\w.\-]*)$")
 JDK_INTERNAL = {"jrt-fs"}
@@ -82,13 +85,61 @@ def _pom_component(path: str, raw: bytes) -> Component | None:
     return None
 
 
+@dataclass
+class _Budget:
+    max_nested_bytes: int = MAX_TOTAL_NESTED_BYTES
+    max_entries: int = MAX_TOTAL_ENTRIES
+    nested_bytes: int = 0
+    entries: int = 0
+    exceeded_reason: str | None = None
+
+    def consume_entry(self) -> bool:
+        if self.exceeded_reason is not None:
+            return False
+        if self.entries >= self.max_entries:
+            self.exceeded_reason = f"exceeded entry limit ({self.max_entries})"
+            return False
+        self.entries += 1
+        return True
+
+    def remaining_nested_bytes(self) -> int:
+        return max(0, self.max_nested_bytes - self.nested_bytes)
+
+    def check_nested_size(self, size: int) -> bool:
+        if self.exceeded_reason is not None:
+            return False
+        if self.nested_bytes + size > self.max_nested_bytes:
+            self.exceeded_reason = f"exceeded nested archive byte limit ({self.max_nested_bytes} bytes)"
+            return False
+        return True
+
+
 def _scan_nested_archive(
-    path: str, z: zipfile.ZipFile, name: str, depth: int, out: list[Component], unknown: list[str]
+    path: str,
+    z: zipfile.ZipFile,
+    name: str,
+    depth: int,
+    out: list[Component],
+    unknown: list[str],
+    budget: _Budget,
 ) -> None:
     nested = f"{path}!/{name}"
+    remaining = budget.remaining_nested_bytes()
+    read_limit = min(MAX_NESTED, remaining)
     try:
-        with zipfile.ZipFile(io.BytesIO(z.read(name))) as inner:
-            archive(nested, inner, depth + 1, out, unknown)
+        with z.open(name) as stream:
+            raw = stream.read(read_limit + 1)
+    except (zipfile.BadZipFile, KeyError, OSError):
+        unknown.append(nested)
+        return
+    if len(raw) > read_limit:
+        if len(raw) > remaining:
+            budget.exceeded_reason = f"exceeded nested archive byte limit ({budget.max_nested_bytes} bytes)"
+        return
+    budget.nested_bytes += len(raw)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as inner:
+            archive(nested, inner, depth + 1, out, unknown, budget)
     except zipfile.BadZipFile:
         unknown.append(nested)
 
@@ -105,16 +156,31 @@ def _identify_fallback_jar(path: str, z: zipfile.ZipFile, out: list[Component], 
         unknown.append(path)
 
 
-def archive(path: str, z: zipfile.ZipFile, depth: int, out: list[Component], unknown: list[str]) -> None:
+def archive(
+    path: str,
+    z: zipfile.ZipFile,
+    depth: int,
+    out: list[Component],
+    unknown: list[str],
+    budget: _Budget | None = None,
+) -> None:
+    if budget is None:
+        budget = _Budget()
     found = False
     for name in z.namelist():
+        if not budget.consume_entry():
+            break
         if name.startswith("META-INF/maven/") and name.endswith("/pom.properties"):
             if (comp := _pom_component(path, z.read(name))) is not None:
                 out.append(comp)
                 found = True
         elif depth < 2 and name.lower().endswith(EXTS) and z.getinfo(name).file_size <= MAX_NESTED:
-            _scan_nested_archive(path, z, name, depth, out, unknown)
-    if not found:
+            if not budget.check_nested_size(z.getinfo(name).file_size):
+                break
+            _scan_nested_archive(path, z, name, depth, out, unknown, budget)
+            if budget.exceeded_reason is not None:
+                break
+    if not found and budget.exceeded_reason is None:
         _identify_fallback_jar(path, z, out, unknown)
 
 
@@ -127,19 +193,30 @@ def oracle_companions(comps: list[Component]) -> None:
             c.purl = make_purl(c.name, c.version, "Maven")
 
 
-def parse(files: Mapping[str, bytes]) -> tuple[list[Component], list[str]]:
+def parse(
+    files: Mapping[str, bytes],
+    *,
+    max_total_nested_bytes: int = MAX_TOTAL_NESTED_BYTES,
+    max_total_entries: int = MAX_TOTAL_ENTRIES,
+) -> tuple[list[Component], list[str]]:
     out: list[Component] = []
     unknown: list[str] = []
+    notes: list[str] = []
     for path in sorted(p for p in files if wanted(p)):
+        budget = _Budget(max_nested_bytes=max_total_nested_bytes, max_entries=max_total_entries)
         try:
             with zipfile.ZipFile(io.BytesIO(files[path])) as z:
-                archive(path, z, 0, out, unknown)
+                archive(path, z, 0, out, unknown, budget)
         except (zipfile.BadZipFile, KeyError, OSError):
             unknown.append(path)
+        if budget.exceeded_reason is not None:
+            notes.append(
+                f"/{path} stopped expanding Java archive ({budget.exceeded_reason}); "
+                "some nested archives were not checked"
+            )
     oracle_companions(out)
     unknown += [c.sources[0] for c in out if not c.version]
     out = [c for c in out if c.version]
-    notes = []
     if unknown:
         shown = ", ".join("/" + u for u in unknown[:10]) + (" …" if len(unknown) > 10 else "")
         notes.append(f"{len(unknown)} Java archive(s) couldn't be identified and were not checked: {shown}")
