@@ -7,15 +7,14 @@ XML is parsed with xml.etree.ElementTree; the bundled expat (>= 2.4.1) refuses e
 
 from __future__ import annotations
 
-import json
 import xml.etree.ElementTree as ET  # see module docstring
-from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from vulnscanner.plugin import Component, Event, Found, Plugin, RepoContext, ScanError, component
+from vulnscanner.plugin import Component, Found, Plugin, RepoContext, component
 
 from . import __version__
-from ._kit import Scanner, name_of
+from ._kit import Scanner, load_json_file, name_of
+from ._nuget_restore import Restored, scan_restored
 
 ECO = "NuGet"
 LOCK, ASSETS, MANIFEST = 3, 2, 1
@@ -105,10 +104,8 @@ def from_assets(data: dict[str, object]) -> list[tuple[str, str, str]]:
 
 
 def from_deps_json(root: Path, rel: str) -> list[Component]:
-    try:
-        libs = json.loads((root / rel).read_text(encoding="utf-8-sig")).get("libraries") or {}
-    except (OSError, ValueError, AttributeError):
-        return []
+    data = load_json_file(root / rel)
+    libs = data.get("libraries") if data else None
     out = []
     for key, lib in libs.items() if isinstance(libs, dict) else []:
         name, _, version = key.partition("/")
@@ -117,12 +114,16 @@ def from_deps_json(root: Path, rel: str) -> list[Component]:
     return out
 
 
-Restored = Callable[[str], dict[str, object] | None]
+def from_packages_config(root: Path, rel: str) -> list[Component]:
+    x = _xml(root / rel)
+    return [
+        component(e.get("id", ""), e.get("version", ""), ECO, rel, relation="direct")
+        for e in (x.iter() if x is not None else [])
+        if _local(e.tag) == "package" and e.get("id") and e.get("version")
+    ]
 
 
-def parse(root: Path, files: list[str], restored: Restored | None = None) -> tuple[list[Component], list[str]]:
-    """Reads the NuGet files among files (relative to root). restored(project file) returns the project.assets.json
-    of a project that has neither a lock file nor an assets file, after `dotnet restore` (or None)."""
+def _select_project_sources(root: Path, files: list[str]) -> tuple[list[Component], dict[str, tuple[int, str]]]:
     best: dict[str, tuple[int, str]] = {}  # project folder -> (rank, file)
     out: list[Component] = []
     for rel in files:
@@ -131,10 +132,7 @@ def parse(root: Path, files: list[str], restored: Restored | None = None) -> tup
             out += from_deps_json(root, rel)
             continue
         if p.name == "packages.config":
-            x = _xml(root / rel)
-            for e in x.iter() if x is not None else []:
-                if _local(e.tag) == "package" and e.get("id") and e.get("version"):
-                    out.append(component(e.get("id", ""), e.get("version", ""), ECO, rel, relation="direct"))
+            out += from_packages_config(root, rel)
             continue
         rank, folder = {
             "packages.lock.json": (LOCK, p.parent),
@@ -142,6 +140,13 @@ def parse(root: Path, files: list[str], restored: Restored | None = None) -> tup
         }.get(p.name, (MANIFEST if p.suffix.endswith("proj") else 0, p.parent))
         if rank and best.get(str(folder), (0, ""))[0] < rank:
             best[str(folder)] = (rank, rel)
+    return out, best
+
+
+def parse(root: Path, files: list[str], restored: Restored | None = None) -> tuple[list[Component], list[str]]:
+    """Reads the NuGet files among files (relative to root). restored(project file) returns the project.assets.json
+    of a project that has neither a lock file nor an assets file, after `dotnet restore` (or None)."""
+    out, best = _select_project_sources(root, files)
     unresolved = []
     for proj, (rank, rel) in sorted(best.items()):
         if rank == MANIFEST and restored is not None and (data := restored(rel)) is not None:
@@ -151,9 +156,8 @@ def parse(root: Path, files: list[str], restored: Restored | None = None) -> tup
             unresolved.append(proj)
             out += [component(n, v, ECO, rel, relation="direct", resolved=False) for n, v in from_project(root, rel)]
             continue
-        try:
-            data = json.loads((root / rel).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+        data = load_json_file(root / rel)
+        if data is None:
             unresolved.append(proj)
             continue
         entries = from_lock(data) if rank == LOCK else from_assets(data)
@@ -180,35 +184,7 @@ def scan(ctx: RepoContext, files: list[str]) -> Found:
     without a lock or assets file, in a scratch copy of the repository: the repository is never written."""
     if not ctx.options.restore or ctx.options.offline:
         return Found(*parse(ctx.root, files))
-    notes: list[str] = []
-    with ctx.scratch_copy() as copy:
-
-        def restored(rel: str) -> dict[str, object] | None:
-            if any("dotnet" in n and "not found" in n for n in notes):
-                return None
-            ctx.on_event(Event("phase", f"Restoring {rel}…"))
-            try:
-                res = ctx.runner.run(
-                    ["dotnet", "restore", str(copy / rel)], cancel=ctx.cancel, timeout=900, cwd=str(copy)
-                )
-            except ScanError as e:
-                notes.append(f"--restore: {e} ({e.hint})" if e.hint else f"--restore: {e}")
-                return None
-            if res.returncode != 0:
-                last = (res.stderr or res.stdout.decode(errors="replace")).strip().splitlines()[-1:] or ["?"]
-                notes.append(f"--restore: `dotnet restore {rel}` failed: {last[0][:300]}")
-                return None
-            try:
-                data = json.loads(
-                    (copy / PurePosixPath(rel).parent / "obj" / "project.assets.json").read_text("utf-8-sig")
-                )
-            except (OSError, ValueError) as e:
-                notes.append(f"--restore: {rel} has no readable project.assets.json after restoring: {e}")
-                return None
-            return data if isinstance(data, dict) else None
-
-        comps, warnings = parse(ctx.root, files, restored)
-    return Found(comps, warnings + notes)
+    return scan_restored(ctx, files, parse)
 
 
 plugin = Plugin(

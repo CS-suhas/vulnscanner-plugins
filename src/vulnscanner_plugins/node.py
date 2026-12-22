@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 
 from vulnscanner.plugin import Component, Found, Plugin, component
 
 from . import __version__
-from ._kit import Reader
+from ._kit import Reader, load_json_bytes
 
 PACKAGE = re.compile(r"(?:^|/)node_modules/(?:@[^/]+/)?[^/@]+/package\.json$")
 
@@ -21,11 +20,8 @@ def wanted(path: str) -> bool:
 def parse(files: Mapping[str, bytes]) -> list[Component]:
     out = []
     for path in sorted(p for p in files if wanted(p)):
-        try:
-            data = json.loads(files[path].decode("utf-8-sig"))
-        except ValueError:
-            continue
-        if isinstance(data, dict) and isinstance(data.get("name"), str) and isinstance(data.get("version"), str):
+        data = load_json_bytes(files[path])
+        if data and isinstance(data.get("name"), str) and isinstance(data.get("version"), str):
             out.append(component(data["name"], data["version"], "npm", path))
     return out
 

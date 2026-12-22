@@ -28,7 +28,7 @@ from vulnscanner.plugin import (
 )
 
 from . import __version__
-from ._kit import Source, name_of
+from ._kit import Source, name_of, read_text, read_warning
 
 TEMPLATE_IMAGE = re.compile(r"""^\s*-?\s*image:\s*["']?([^\s"'{}$#]+)["']?\s*(?:#.*)?$""")
 TAGGED = re.compile(r"(@sha256:[a-f0-9]{64}|:[\w][\w.-]{0,127})$")
@@ -53,7 +53,7 @@ def template_images(chart_dir: Path, label: str) -> list[tuple[str, str]]:
         if not p.is_file() or not p.name.endswith(TEMPLATE_EXTS):
             continue
         try:
-            text = p.read_text(encoding="utf-8-sig", errors="replace")
+            text = read_text(p, errors="replace")
         except OSError:
             continue
         rel = f"{label}templates/{p.relative_to(templates).as_posix()}"
@@ -69,7 +69,7 @@ def _chart(ctx: RepoContext, rel_dir: str, out: Sources) -> None:
         chart = load_chart(ctx.path(rel_dir or "."))
         found = values_images(chart, None, label)
     except (ScanError, OSError, ValueError, tarfile.TarError, yaml.YAMLError) as e:
-        out.warnings.append(f"chart {label or './'} could not be read, so its images were not checked: {e}")
+        out.warnings.append(read_warning(f"chart {label or './'}", e, "images"))
         return
     deps = [f"{d.get('name', '')} {d.get('version', '')}".strip() for d in chart.dependencies if d.get("name")]
     out.charts.append(ChartInfo(label + "Chart.yaml", chart.name, chart.version, deps))

@@ -3,16 +3,14 @@ pnpm-lock.yaml (v5 "/name/1.0.0", v6 "/name@1.0.0", v9 "name@1.0.0" keys; peer s
 
 from __future__ import annotations
 
-import json
 import re
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
-import yaml
 from vulnscanner.plugin import Component, Found, Plugin, component
 
 from . import __version__
-from ._kit import Scanner, name_of
+from ._kit import Scanner, load_structured, name_of
 
 ECO = "npm"
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml")
@@ -68,18 +66,13 @@ def pnpm_lock(data: dict[str, Any], rel: str) -> list[Component]:
 
 def parse(root: Path, files: list[str]) -> tuple[list[Component], list[str]]:
     out: list[Component] = []
-    warnings = []
+    warnings: list[str] = []
     for rel in files:
-        name = PurePosixPath(rel).name
+        name = name_of(rel)
         if name not in LOCKFILES:
             continue
-        try:
-            text = (root / rel).read_text(encoding="utf-8-sig")
-            data = json.loads(text) if name.endswith(".json") else yaml.safe_load(text)
-        except (OSError, ValueError, yaml.YAMLError) as e:
-            warnings.append(f"{rel} could not be read, so its packages were not checked: {e}")
-            continue
-        if isinstance(data, dict):
+        data = load_structured(root / rel, rel=rel, warnings=warnings)
+        if data is not None:
             out += package_lock(data, rel) if name.endswith(".json") else pnpm_lock(data, rel)
     return out, warnings
 

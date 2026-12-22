@@ -74,25 +74,26 @@ def has_classes(z: zipfile.ZipFile, package: str) -> bool:
     return any(n.startswith(package) and n.endswith(".class") for n in z.namelist())
 
 
-def archive(path: str, z: zipfile.ZipFile, depth: int, out: list[Component], unknown: list[str]) -> None:
-    found = False
-    for name in z.namelist():
-        if name.startswith("META-INF/maven/") and name.endswith("/pom.properties"):
-            props = dict(
-                line.split("=", 1) for line in z.read(name).decode(errors="replace").splitlines() if "=" in line
-            )
-            g, a, v = (props.get(k, "").strip() for k in ("groupId", "artifactId", "version"))
-            if g and a and VERSION.match(v):
-                out.append(component(f"{g}:{a}", v, "Maven", path))
-                found = True
-        elif depth < 2 and name.lower().endswith(EXTS) and z.getinfo(name).file_size <= MAX_NESTED:
-            try:
-                with zipfile.ZipFile(io.BytesIO(z.read(name))) as inner:
-                    archive(f"{path}!/{name}", inner, depth + 1, out, unknown)
-            except zipfile.BadZipFile:
-                unknown.append(f"{path}!/{name}")
-    if found:
-        return
+def _pom_component(path: str, raw: bytes) -> Component | None:
+    props = dict(line.split("=", 1) for line in raw.decode(errors="replace").splitlines() if "=" in line)
+    g, a, v = (props.get(k, "").strip() for k in ("groupId", "artifactId", "version"))
+    if g and a and VERSION.match(v):
+        return component(f"{g}:{a}", v, "Maven", path)
+    return None
+
+
+def _scan_nested_archive(
+    path: str, z: zipfile.ZipFile, name: str, depth: int, out: list[Component], unknown: list[str]
+) -> None:
+    nested = f"{path}!/{name}"
+    try:
+        with zipfile.ZipFile(io.BytesIO(z.read(name))) as inner:
+            archive(nested, inner, depth + 1, out, unknown)
+    except zipfile.BadZipFile:
+        unknown.append(nested)
+
+
+def _identify_fallback_jar(path: str, z: zipfile.ZipFile, out: list[Component], unknown: list[str]) -> None:
     base, file_version = base_name(path)
     if base in JDK_INTERNAL or path.lower().endswith((".war", ".ear")):
         return
@@ -102,6 +103,19 @@ def archive(path: str, z: zipfile.ZipFile, depth: int, out: list[Component], unk
         out.append(component(KNOWN[base], version, "Maven", path))
     else:
         unknown.append(path)
+
+
+def archive(path: str, z: zipfile.ZipFile, depth: int, out: list[Component], unknown: list[str]) -> None:
+    found = False
+    for name in z.namelist():
+        if name.startswith("META-INF/maven/") and name.endswith("/pom.properties"):
+            if (comp := _pom_component(path, z.read(name))) is not None:
+                out.append(comp)
+                found = True
+        elif depth < 2 and name.lower().endswith(EXTS) and z.getinfo(name).file_size <= MAX_NESTED:
+            _scan_nested_archive(path, z, name, depth, out, unknown)
+    if not found:
+        _identify_fallback_jar(path, z, out, unknown)
 
 
 def oracle_companions(comps: list[Component]) -> None:

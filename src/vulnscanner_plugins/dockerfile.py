@@ -10,7 +10,7 @@ from pathlib import Path
 from vulnscanner.plugin import ImageRef, Plugin, RepoContext, Sources
 
 from . import __version__
-from ._kit import Source, name_of
+from ._kit import Source, name_of, read_text
 
 VAR = re.compile(r"\$\{(\w+)(?::?-([^}]*))?\}|\$(\w+)")
 
@@ -45,7 +45,7 @@ def _lines(text: str) -> list[tuple[int, str]]:
 
 def parse(root: Path, rel: str) -> tuple[list[BaseImage], list[str]]:
     try:
-        text = (root / rel).read_text(encoding="utf-8-sig")
+        text = read_text(root / rel)
     except OSError as e:
         return [], [f"{rel} could not be read: {e}"]
     args: dict[str, str] = {}
